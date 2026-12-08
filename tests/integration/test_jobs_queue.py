@@ -118,6 +118,52 @@ async def test_dedupe_applies_to_queued_jobs_only(engine: AsyncEngine, tenant: U
         assert (await conn.execute(text("SELECT count(*) FROM jobs"))).scalar_one() == 2
 
 
+async def test_fail_and_reap_with_a_queued_twin_do_not_raise(
+    engine: AsyncEngine, tenant: UUID
+) -> None:
+    """A running job whose follow-up (same dedupe key) is already queued must still reschedule."""
+    for key, lease in (
+        ("fail", datetime(2999, 1, 1, tzinfo=UTC)),
+        ("reap", datetime(2020, 1, 1, tzinfo=UTC)),
+    ):
+        job_id = await put(
+            engine,
+            tenant,
+            dedupe_key=key,
+            status="running",
+            attempts=1,
+            locked_by="w1",
+            locked_until=lease,
+        )
+        twin = await put(engine, tenant, dedupe_key=key)
+        if key == "fail":
+            assert await fail(engine, job_id, "w1", "boom") == "queued"
+        else:
+            assert await q.reap(engine) == 1
+        r = await row(engine, job_id)
+        assert (r["status"], r["dedupe_key"]) == ("queued", None)  # sheds its key, keeps retrying
+        assert (await row(engine, twin))["dedupe_key"] == key
+
+
+async def test_reaping_two_expired_twins_in_one_batch(engine: AsyncEngine, tenant: UUID) -> None:
+    gone = datetime(2020, 1, 1, tzinfo=UTC)
+    ids = [
+        await put(
+            engine,
+            tenant,
+            dedupe_key="k",
+            status="running",
+            attempts=1,
+            locked_by="w",
+            locked_until=gone,
+        )
+        for _ in range(2)
+    ]
+    assert await q.reap(engine) == 2
+    keys = [(await row(engine, i))["dedupe_key"] for i in ids]
+    assert keys == ["k", None]
+
+
 async def boom(job: Job) -> None:
     raise ValueError("boom")
 
