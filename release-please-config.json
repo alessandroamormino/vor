@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    ".": {
+      "release-type": "python",
+      "package-name": "vor",
+      "include-component-in-tag": false,
+      "extra-files": [
+        { "type": "json", "path": "web/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "clients/ts/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "docs/package.json", "jsonpath": "$.version" },
+        { "type": "toml", "path": "uv.lock", "jsonpath": "$.package[?(@.name=='vor')].version" }
+      ]
+    }
+  }
+}
