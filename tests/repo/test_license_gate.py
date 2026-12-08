@@ -1,6 +1,7 @@
 """Behaviour of tools/license_gate.py (FND-03): classification, exceptions, collectors."""
 
 import importlib.util
+import json
 import sys
 from email import message_from_string
 from pathlib import Path
@@ -128,6 +129,16 @@ def test_exception_scoped(tmp_path: Path) -> None:
     assert not other_name.ok
 
 
+def test_exception_name_glob_and_duplicates(tmp_path: Path) -> None:
+    policy = _policy(tmp_path, EXC.replace('"pathspec"', '"light*"'))
+    pkgs = [gate.Pkg(n, "1", "MPL-2.0", "dev") for n in ("lightningcss", "lightningcss-x64")] * 2
+    pkgs.append(gate.Pkg("other", "1", "MPL-2.0", "dev"))
+    report = gate.evaluate(pkgs, policy)
+    assert not report.ok  # `other` is not covered
+    assert report.text.count("REVIEW") == 1
+    assert report.text.count("lightningcss-x64") == 1  # identical findings listed once
+
+
 def test_deny_never_excepted_at_evaluate(tmp_path: Path) -> None:
     policy = _policy(tmp_path, EXC)
     report = gate.evaluate([gate.Pkg("pathspec", "1", "GPL-3.0", "dev")], policy)
@@ -175,7 +186,8 @@ def test_npm_collect_from_lock_dict() -> None:
             "node_modules/a": {"version": "1.0.0", "license": "MIT"},
             "node_modules/@a/b/node_modules/c": {"version": "2.0.0", "license": "ISC", "dev": True},
             "node_modules/d": {"version": "3.0.0", "license": "MIT", "devOptional": True},
-            "node_modules/lnk": {"resolved": "stubs/lnk", "link": True},
+            "node_modules/lnk": {"resolved": "node_modules/a/stubs/lnk", "link": True},
+            "node_modules/a/stubs/lnk": {"optional": True},  # npm's record of a link target
             "stubs/sharp": {"version": "0.0.0", "license": "UNLICENSED"},
             "node_modules/nolic": {"version": "1.0.0"},
             "node_modules/@s/pkg": {"version": "1.0.0", "license": "Apache-2.0"},
@@ -229,3 +241,14 @@ def test_python_meta_long_license_header_falls_back() -> None:
 def test_python_meta_nothing_is_unknown() -> None:
     assert gate.python_license(_meta("Name: p")) == "UNKNOWN"
     assert gate.python_license(_meta("License: UNKNOWN")) == "UNKNOWN"
+
+
+def test_npm_build_only_directory(tmp_path: Path) -> None:
+    lock = {"packages": {"node_modules/a": {"version": "1", "license": "MIT"}}}
+    (tmp_path / "package-lock.json").write_text(json.dumps(lock))
+    assert [p.scope for p in gate.collect_npm(tmp_path)] == ["runtime"]
+    assert [p.scope for p in gate.collect_npm(tmp_path, build_only=True)] == ["build"]
+
+
+def test_real_policy_declares_docs_build_only() -> None:
+    assert "docs" in POLICY.npm_build_only
