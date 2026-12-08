@@ -1,0 +1,77 @@
+# Standard: Postgres + one-shot migrate + separate `api` and `worker` services.
+# Required (no defaults): POSTGRES_PASSWORD, VOR_OWNER_PASSWORD, VOR_APP_PASSWORD.
+# Passwords are interpolated into URLs, so they must be URL-safe (for example `openssl rand -hex 16`).
+# Optional: VOR_BIND (default 127.0.0.1; set 0.0.0.0 to expose, there is no authentication yet), VOR_HTTP_PORT (default 8000).
+x-vor: &vor
+  image: vor:local
+  build:
+    context: ..
+    dockerfile: Dockerfile
+
+services:
+  postgres:
+    build: ../postgres
+    image: vor-postgres:local
+    environment:
+      POSTGRES_DB: vor
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      VOR_OWNER_PASSWORD: ${VOR_OWNER_PASSWORD:?set VOR_OWNER_PASSWORD}
+      VOR_APP_PASSWORD: ${VOR_APP_PASSWORD:?set VOR_APP_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - max_connections=40
+      - -c
+      - pg_textsearch.memory_limit=256MB
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "vor"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    <<: *vor
+    command: ["migrate"]
+    environment:
+      VOR_DATABASE_URL: postgresql+asyncpg://vor_owner:${VOR_OWNER_PASSWORD:?set VOR_OWNER_PASSWORD}@postgres:5432/vor
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *vor
+    command: ["api"]
+    environment:
+      VOR_DATABASE_URL: postgresql+asyncpg://vor_app:${VOR_APP_PASSWORD:?set VOR_APP_PASSWORD}@postgres:5432/vor
+      VOR_PROFILE: standard
+    ports:
+      - "${VOR_BIND:-127.0.0.1}:${VOR_HTTP_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  worker:
+    <<: *vor
+    command: ["worker"]
+    environment:
+      VOR_DATABASE_URL: postgresql+asyncpg://vor_app:${VOR_APP_PASSWORD:?set VOR_APP_PASSWORD}@postgres:5432/vor
+      VOR_PROFILE: standard
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
+volumes:
+  pgdata:
