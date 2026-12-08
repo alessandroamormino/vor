@@ -2,14 +2,16 @@
 # Owner-run, idempotent: applies the repository guardrails (ruleset, Actions hardening, merge settings,
 # Pages) to the remote repository. Needs: gh logged in as a repository admin, `main` already pushed.
 #
-#   GH_OWNER=<user-or-org> GH_REPO=<repo> scripts/bootstrap-github.sh
+#   GH_REPO=<owner>/<repo> scripts/bootstrap-github.sh
 #
 # The owner and repository come only from the environment; nothing here is specific to one account.
 set -euo pipefail
 
-: "${GH_OWNER:?set GH_OWNER}" "${GH_REPO:?set GH_REPO}"
+: "${GH_REPO:?set GH_REPO=<owner>/<repo>}"
+# Same variable and format as the gh CLI, so exporting it also points every gh command at the repo.
+[[ $GH_REPO == ?*/?* ]] || { echo "set GH_REPO=<owner>/<repo> (got: $GH_REPO)" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
-repo="repos/$GH_OWNER/$GH_REPO"
+repo="repos/$GH_REPO"
 
 gh auth status >/dev/null
 
@@ -51,5 +53,5 @@ fi
 
 echo
 echo "Remaining manual step: store the release-please token (prompts for the value, never echoed here):"
-echo "  gh secret set RELEASE_PLEASE_TOKEN --repo \"$GH_OWNER/$GH_REPO\""
-echo "Then check everything with: GH_OWNER=$GH_OWNER GH_REPO=$GH_REPO scripts/verify-ruleset.sh"
+echo "  gh secret set RELEASE_PLEASE_TOKEN --repo \"$GH_REPO\""
+echo "Then check everything with: GH_REPO=$GH_REPO scripts/verify-ruleset.sh"
