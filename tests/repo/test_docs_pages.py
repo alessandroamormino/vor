@@ -1,6 +1,7 @@
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -67,3 +68,31 @@ def test_no_local_paths_in_docs_sources() -> None:
 def test_lockfile_has_no_lgpl_libvips() -> None:
     lock = json.loads((DOCS / "package-lock.json").read_text())
     assert not [k for k in lock["packages"] if "sharp-libvips" in k]
+
+
+def _workflow() -> tuple[str, dict[str, Any]]:
+    text = (ROOT / ".github" / "workflows" / "docs.yml").read_text()
+    return text, yaml.safe_load(text)
+
+
+def test_docs_workflow_actions_are_sha_pinned() -> None:
+    text, _ = _workflow()
+    uses = re.findall(r"^\s*(?:- )?uses:.*$", text, re.M)
+    assert uses
+    for line in uses:
+        assert re.search(r"uses: \S+@[0-9a-f]{40} # v\d", line), line
+
+
+def test_docs_workflow_least_privilege() -> None:
+    _, wf = _workflow()
+    assert wf["permissions"] == {"contents": "read"}
+    for name, job in wf["jobs"].items():
+        perms = job.get("permissions", {})
+        assert (name == "deploy") == (perms == {"pages": "write", "id-token": "write"}), name
+
+
+def test_docs_workflow_no_expressions_in_run() -> None:
+    _, wf = _workflow()
+    for job in wf["jobs"].values():
+        for step in job["steps"]:
+            assert "${{" not in step.get("run", ""), step
