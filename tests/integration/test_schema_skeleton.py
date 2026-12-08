@@ -15,7 +15,10 @@ TA, TB = str(uuid.uuid4()), str(uuid.uuid4())
 SPACE_A, SPACE_B, SPACE_A2 = (str(uuid.uuid4()) for _ in range(3))
 SRC_A, SRC_B = str(uuid.uuid4()), str(uuid.uuid4())
 
-PRINCIPAL_SQL = f"INSERT INTO principals (tenant_id, kind) VALUES ('{TA}', '{{kind}}') RETURNING id"
+PRINCIPAL_SQL = (
+    f"INSERT INTO principals (tenant_id, kind, ref_id) VALUES ('{TA}', '{{kind}}', uuidv7())"
+    " RETURNING id"
+)
 
 SEED = [
     f"INSERT INTO tenants (id, slug, name) VALUES ('{TA}', 'a', 'A'), ('{TB}', 'b', 'B')",
@@ -72,6 +75,40 @@ async def test_document_space_must_match_source_space(engine: AsyncEngine) -> No
 async def test_principal_kind_checks(engine: AsyncEngine, columns: str, values: str) -> None:
     sql = f"INSERT INTO principals (tenant_id, {columns}) VALUES ('{TA}', {values})"
     await rejects(engine, sql, "check constraint", IntegrityError)
+
+
+@pytest.mark.parametrize("kind", ["user", "group", "space_token"])
+async def test_local_principals_need_a_ref_and_are_unique_per_ref(
+    engine: AsyncEngine, kind: str
+) -> None:
+    await rejects(
+        engine,
+        f"INSERT INTO principals (tenant_id, kind) VALUES ('{TA}', '{kind}')",
+        "check constraint",
+        IntegrityError,
+    )
+    async with engine.connect() as conn:
+        ref = (await conn.execute(text("SELECT uuidv7()"))).scalar_one()
+        insert = text(
+            f"INSERT INTO principals (tenant_id, kind, ref_id) VALUES ('{TA}', '{kind}', :r)"
+        )
+        await conn.execute(insert, {"r": ref})
+        with pytest.raises(IntegrityError, match="principals_local_uq"):
+            await conn.execute(insert, {"r": ref})
+        await conn.rollback()
+
+
+async def test_one_everyone_principal_per_tenant(engine: AsyncEngine) -> None:
+    async with engine.connect() as conn:
+        for tenant in (TA, TB):
+            await conn.execute(
+                text(f"INSERT INTO principals (tenant_id, kind) VALUES ('{tenant}', 'everyone')")
+            )
+        with pytest.raises(IntegrityError, match="principals_everyone_uq"):
+            await conn.execute(
+                text(f"INSERT INTO principals (tenant_id, kind) VALUES ('{TA}', 'everyone')")
+            )
+        await conn.rollback()
 
 
 async def test_acl_origin_check(engine: AsyncEngine) -> None:
