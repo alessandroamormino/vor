@@ -144,3 +144,23 @@ def test_dependabot_has_seven_entries_each_with_cooldown() -> None:
         expected = "ci" if u["package-ecosystem"] == "github-actions" else "build"
         assert u["commit-message"]["prefix"] == expected
         assert "reviewers" not in u and "assignees" not in u
+
+
+def test_dependabot_ignores_planned_runtime_upgrades() -> None:
+    cfg = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
+    ignored = {
+        (u["directory"], rule["dependency-name"], t)
+        for u in cfg["updates"]
+        for rule in u.get("ignore", [])
+        for t in rule["update-types"]
+    }
+    major, minor = "version-update:semver-major", "version-update:semver-minor"
+    for expected in [
+        ("/", "python", major),
+        ("/", "python", minor),
+        ("/", "node", major),
+        ("/postgres", "postgres", major),
+        ("/web", "typescript", major),
+        ("/clients/ts", "typescript", major),
+    ]:
+        assert expected in ignored, expected
