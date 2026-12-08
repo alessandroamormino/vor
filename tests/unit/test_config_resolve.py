@@ -14,7 +14,12 @@ def _resolve(**layers: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_precedence_and_source_names_the_winning_layer() -> None:
-    layers = {"profile": {KEY: 2}, "env": {KEY: "3"}, "org": {KEY: 4}, "space": {KEY: 5}}
+    layers: dict[str, dict[str, Any]] = {
+        "profile": {KEY: 2},
+        "env": {KEY: "3"},
+        "org": {KEY: 4},
+        "space": {KEY: 5},
+    }
     got = _resolve(**layers)[KEY]
     assert (got.value, got.source) == (5, "space:legal")
     del layers["space"]

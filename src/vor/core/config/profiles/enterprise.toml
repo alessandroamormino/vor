@@ -1,0 +1,16 @@
+[jobs]
+concurrency = 8
+lease_seconds = 30
+poll_seconds = 5.0
+
+[modules.ocr]
+enabled = true
+
+[modules.reranker]
+enabled = true
+
+[modules.llm_answers]
+enabled = true
+
+[privacy]
+external_llm = "deny"
