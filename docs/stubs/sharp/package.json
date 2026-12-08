@@ -1,0 +1,8 @@
+{
+  "name": "sharp",
+  "version": "0.0.0-stub",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Stub replacing astro's optional sharp dependency, which pulls LGPL libvips binaries. The docs site uses the passthrough image service instead.",
+  "main": "index.js"
+}
