@@ -3,9 +3,10 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+import asyncpg
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from vor.jobs.queue import Job, claim, complete, fail, heartbeat
+from vor.jobs.queue import Job, claim, complete, fail, heartbeat, reap
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ class Worker:
         concurrency: int = 1,
         lease_seconds: float = 30,
         poll_seconds: float = 5.0,
+        listen: bool = True,
     ) -> None:
         self.engine = engine
         self.worker_id = worker_id
@@ -38,6 +40,7 @@ class Worker:
         self.concurrency = concurrency
         self.lease_seconds = lease_seconds
         self.poll_seconds = poll_seconds
+        self.listen = listen
 
     async def run_once(self) -> int:
         jobs = await claim(
@@ -94,10 +97,55 @@ class Worker:
                 work.cancel()
                 return
 
+    async def _listen(self, wake: asyncio.Event) -> Any:
+        """Open the dedicated LISTEN connection. Never a pooled one: LISTEN silently stops there."""
+        dsn = self.engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
+        try:
+            conn = await asyncpg.connect(dsn)
+        except Exception as exc:  # the DSN holds the password: log the class only
+            log.warning("job listener unavailable (%s); polling only", type(exc).__name__)
+            return None
+        await conn.add_listener("vor_jobs", lambda *_: wake.set())
+        return conn
+
+    async def _idle(self, stop: asyncio.Event, wake: asyncio.Event) -> bool:
+        """Wait for a wake-up, stop, or the poll timeout. True when the poll timeout fired."""
+        waiting = [asyncio.create_task(wake.wait()), asyncio.create_task(stop.wait())]
+        done, pending = await asyncio.wait(
+            waiting, timeout=self.poll_seconds, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in pending:
+            task.cancel()
+        return not done
+
     async def run(self, stop: asyncio.Event) -> None:
-        while not stop.is_set():
-            if await self.run_once() == 0:
+        wake = asyncio.Event()
+        conn: Any = None
+        next_listen = 0.0
+        loop = asyncio.get_running_loop()
+        try:
+            while not stop.is_set():
+                # At most one reconnect attempt per poll tick; polling covers the gap.
+                if (
+                    self.listen
+                    and (conn is None or conn.is_closed())
+                    and loop.time() >= next_listen
+                ):
+                    next_listen = loop.time() + self.poll_seconds
+                    conn = await self._listen(wake)
+                wake.clear()  # before claiming, so a NOTIFY during run_once is not lost
                 try:
-                    await asyncio.wait_for(stop.wait(), self.poll_seconds)
-                except TimeoutError:
-                    pass
+                    if await self.run_once():
+                        continue
+                except Exception:
+                    log.exception("worker iteration failed")
+                if await self._idle(stop, wake):
+                    try:
+                        await reap(
+                            self.engine
+                        )  # every idle worker reaps; SKIP LOCKED makes it safe
+                    except Exception:
+                        log.exception("reaper tick failed")
+        finally:
+            if conn is not None and not conn.is_closed():
+                await conn.close()
