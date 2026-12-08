@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from vor.api.spa import SPAStaticFiles
 from vor.core.db import create_engine
 from vor.core.settings import Settings
 from vor.db.migrate import current_revision
@@ -44,5 +45,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.error("health check failed: %s", type(exc).__name__)
             response.status_code = 503
             return Health(status="unavailable", schema_revision=None)
+
+    if settings is not None and settings.web_dir is not None and settings.web_dir.is_dir():
+        app.mount("/", SPAStaticFiles(directory=settings.web_dir, html=True), name="spa")
 
     return app
