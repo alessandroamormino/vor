@@ -58,3 +58,25 @@ def test_adrs_leak_no_local_paths_or_planning_refs() -> None:
         text = path.read_text()
         assert "/Users/" not in text, path.name
         assert ".planning/" not in text, path.name
+
+
+def test_readme_states_licence_status_and_no_licence_file() -> None:
+    assert "License: not yet chosen" in (ROOT / "README.md").read_text()
+    assert not (ROOT / "LICENSE").exists()
+
+
+def test_contributing_rules_and_adr_links() -> None:
+    text = (ROOT / "CONTRIBUTING.md").read_text()
+    for needle in (
+        "Conventional Commits",
+        "ci-success",
+        "0004-licence-policy",
+        "0007-forward-only-migrations",
+        "0009-git-hygiene-and-bot-authorship",
+    ):
+        assert needle in text, needle
+
+
+def test_readme_and_contributing_leak_no_local_paths() -> None:
+    for name in ("README.md", "CONTRIBUTING.md"):
+        assert "/Users/" not in (ROOT / name).read_text(), name
