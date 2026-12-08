@@ -12,7 +12,7 @@ import uvicorn
 from vor.api.app import create_app
 from vor.core.db import create_engine, default_tenant_id
 from vor.core.settings import MissingDatabaseURL, Settings
-from vor.db.migrate import head_revision, upgrade
+from vor.db.migrate import SchemaNotAtHead, ensure_at_head, head_revision, upgrade
 from vor.jobs.queue import enqueue, stats
 from vor.jobs.worker import Worker
 
@@ -24,6 +24,16 @@ def _dsn(settings: Settings) -> str:
         raise click.ClickException(str(exc)) from exc
 
 
+def _serving_dsn(settings: Settings) -> str:
+    """DSN for a serving role, after checking the schema is exactly at head."""
+    dsn = _dsn(settings)
+    try:
+        ensure_at_head(dsn)
+    except SchemaNotAtHead as exc:
+        raise click.ClickException(str(exc)) from exc
+    return dsn
+
+
 @click.group()
 @click.version_option(package_name="vor")
 def main() -> None:
@@ -31,9 +41,18 @@ def main() -> None:
 
 
 @main.command()
-def migrate() -> None:
+@click.option("--check", is_flag=True, help="Exit 0 only if the schema is at head; never migrates.")
+def migrate(check: bool) -> None:
     """Apply database migrations (run as vor_owner)."""
-    upgrade(_dsn(Settings()))
+    dsn = _dsn(Settings())
+    if check:
+        try:
+            ensure_at_head(dsn)
+        except SchemaNotAtHead as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"schema current ({head_revision()})")
+        return
+    upgrade(dsn)
     click.echo(f"migrated to {head_revision()}")
 
 
@@ -41,7 +60,7 @@ def migrate() -> None:
 def api() -> None:
     """Serve the HTTP API."""
     settings = Settings()
-    _dsn(settings)
+    _serving_dsn(settings)
     server = uvicorn.Server(
         uvicorn.Config(create_app(settings), host=settings.http_host, port=settings.http_port)
     )
@@ -67,7 +86,7 @@ async def _run_worker(dsn: str) -> None:
 @main.command()
 def worker() -> None:
     """Run the job worker."""
-    asyncio.run(_run_worker(_dsn(Settings())))
+    asyncio.run(_run_worker(_serving_dsn(Settings())))
 
 
 async def _run_all(settings: Settings, dsn: str) -> None:
@@ -93,7 +112,7 @@ async def _run_all(settings: Settings, dsn: str) -> None:
 def all_() -> None:
     """Serve the API and run the worker in one process."""
     settings = Settings()
-    asyncio.run(_run_all(settings, _dsn(settings)))
+    asyncio.run(_run_all(settings, _serving_dsn(settings)))
 
 
 def _payload(_ctx: click.Context, _param: click.Parameter, value: str) -> dict[str, Any]:

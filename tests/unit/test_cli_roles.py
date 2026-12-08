@@ -4,6 +4,7 @@ import pytest
 from click.testing import CliRunner
 
 from vor.cli import main
+from vor.db.migrate import SchemaNotAtHead
 
 
 @pytest.fixture(autouse=True)
@@ -42,3 +43,19 @@ def test_openapi_is_deterministic_and_db_free() -> None:
 def test_jobs_enqueue_rejects_invalid_payload() -> None:
     result = CliRunner().invoke(main, ["jobs", "enqueue", "noop", "--payload", "{bad"])
     assert result.exit_code == 2
+
+
+def _stale(_dsn: str) -> None:
+    raise SchemaNotAtHead(
+        "database schema is behind (0002), this vor expects 0003: run vor migrate"
+    )
+
+
+@pytest.mark.parametrize("role", ["api", "worker", "all"])
+def test_serving_roles_refuse_a_schema_that_is_not_at_head(
+    role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vor.cli.ensure_at_head", _stale)
+    result = CliRunner().invoke(main, [role], env={"VOR_DATABASE_URL": "postgresql+asyncpg://x/y"})
+    assert result.exit_code == 1
+    assert "run vor migrate" in result.output
