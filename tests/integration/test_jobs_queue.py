@@ -1,5 +1,9 @@
 import asyncio
-from collections.abc import AsyncIterator
+import os
+import signal
+import sys
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -8,7 +12,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from tests.conftest import MakeDatabase
+from tests.conftest import ROOT, MakeDatabase
 from vor.core.db import default_tenant_id
 from vor.db.migrate import upgrade
 from vor.jobs import queue as q
@@ -205,3 +209,156 @@ async def test_lost_lease_cancels_the_handler(engine: AsyncEngine, tenant: UUID)
     assert await asyncio.wait_for(run, 2) == 1
     r = await row(engine, job_id)
     assert (r["status"], r["locked_by"]) == ("running", "thief")
+
+
+async def wait_for_row(
+    engine: AsyncEngine, job_id: int, ok: Callable[[Any], bool], within: float
+) -> Any:
+    deadline = time.monotonic() + within
+    while True:
+        r = await row(engine, job_id)
+        if ok(r) or time.monotonic() > deadline:
+            return r
+        await asyncio.sleep(0.05)
+
+
+async def listening(engine: AsyncEngine) -> bool:
+    async with engine.connect() as conn:
+        n = (
+            await conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND query ILIKE 'LISTEN%'"
+                )
+            )
+        ).scalar_one()
+    return bool(n)
+
+
+async def run_in_background(
+    worker: Worker, *, until: Callable[[], Awaitable[bool]] | None = None
+) -> tuple[asyncio.Task[None], asyncio.Event]:
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker.run(stop))
+    for _ in range(100):
+        if until is None or await until():
+            break
+        await asyncio.sleep(0.05)
+    return task, stop
+
+
+async def test_notify_wakes_an_idle_worker(engine: AsyncEngine, tenant: UUID) -> None:
+    worker = Worker(engine, worker_id="w", poll_seconds=30)
+    task, stop = await run_in_background(worker, until=lambda: listening(engine))
+    try:
+        async with engine.begin() as conn:
+            job_id = await enqueue(conn, tenant_id=tenant, kind="noop")
+        assert job_id is not None
+        r = await wait_for_row(engine, job_id, lambda r: r["status"] == "succeeded", 2)
+        assert r["status"] == "succeeded"
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+
+async def test_polling_alone_drains_the_queue(engine: AsyncEngine, tenant: UUID) -> None:
+    worker = Worker(engine, worker_id="w", poll_seconds=0.2, listen=False)
+    task, stop = await run_in_background(worker)
+    try:
+        job_id = await put(engine, tenant)
+        r = await wait_for_row(engine, job_id, lambda r: r["status"] == "succeeded", 2)
+        assert r["status"] == "succeeded"
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+
+async def test_idle_worker_reaps_on_its_poll_tick(engine: AsyncEngine, tenant: UUID) -> None:
+    job_id = await put(
+        engine,
+        tenant,
+        status="running",
+        attempts=1,
+        locked_by="gone",
+        locked_until=datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    worker = Worker(engine, worker_id="w", poll_seconds=0.2, listen=False)
+    task, stop = await run_in_background(worker)
+    try:
+        r = await wait_for_row(engine, job_id, lambda r: r["status"] == "queued", 2)
+        assert (r["status"], r["last_error"]) == ("queued", "lease expired")
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+
+async def test_two_workers_never_process_a_job_twice(engine: AsyncEngine, tenant: UUID) -> None:
+    seen: list[int] = []
+
+    async def count(job: Job) -> None:
+        seen.append(job.id)
+        await asyncio.sleep(0.01)
+
+    for _ in range(20):
+        await put(engine, tenant, "count")
+    workers = [
+        Worker(engine, worker_id=wid, handlers={"count": count}, poll_seconds=0.1, concurrency=2)
+        for wid in ("all-1", "worker-1")
+    ]
+    started = [await run_in_background(w) for w in workers]
+    try:
+        for _ in range(100):
+            async with engine.connect() as conn:
+                done = (
+                    await conn.execute(text("SELECT count(*) FROM jobs WHERE status = 'succeeded'"))
+                ).scalar_one()
+            if done == 20:
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        for task, stop in started:
+            stop.set()
+            await asyncio.wait_for(task, 5)
+    assert len(seen) == len(set(seen)) == 20
+    assert done == 20
+
+
+async def test_sigkilled_worker_job_is_recovered(
+    engine: AsyncEngine, tenant: UUID, db_url: str
+) -> None:
+    job_id = await put(engine, tenant, "sleep", max_attempts=3)
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, str(ROOT / "tests" / "integration" / "worker_child.py"), db_url, "child-1"
+    )
+    try:
+        r = await wait_for_row(
+            engine, job_id, lambda r: r["status"] == "running" and r["locked_by"] == "child-1", 10
+        )
+        assert r["locked_by"] == "child-1"
+        os.kill(child.pid, signal.SIGKILL)
+        await asyncio.wait_for(child.wait(), 5)
+
+        async def fast(job: Job) -> None:
+            return None
+
+        worker = Worker(engine, worker_id="rescuer", handlers={"sleep": fast}, poll_seconds=0.2)
+        task, stop = await run_in_background(worker)
+        try:
+            # lease (2 s) + reaper backoff (2.5-7.5 s) before the job can run again
+            r = await wait_for_row(engine, job_id, lambda r: r["status"] == "succeeded", 15)
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, 5)
+        assert (r["status"], r["attempts"]) == ("succeeded", 2)
+        assert child.returncode == -signal.SIGKILL
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+
+
+async def test_stop_returns_promptly_when_idle(engine: AsyncEngine) -> None:
+    worker = Worker(engine, worker_id="w", poll_seconds=30)
+    task, stop = await run_in_background(worker, until=lambda: listening(engine))
+    stop.set()
+    await asyncio.wait_for(task, 1)
