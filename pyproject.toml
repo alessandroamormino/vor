@@ -1,6 +1,6 @@
 [project]
 name = "vor"
-version = "0.0.0"
+version = "0.1.0"
 description = "Modular, self-hosted retrieval platform: search and browse over your own content."
 requires-python = ">=3.13"
 dependencies = [
