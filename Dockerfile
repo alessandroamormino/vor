@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # One image, several roles: `docker run vor:local <migrate|api|worker|all|jobs|openapi>`; default `all`.
 
-FROM node:24-trixie-slim AS web
+FROM node:26-trixie-slim AS web
 WORKDIR /src
 COPY clients/ts clients/ts
 COPY web web
