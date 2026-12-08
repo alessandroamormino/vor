@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
@@ -50,7 +51,10 @@ class Worker:
             limit=self.concurrency,
             lease_seconds=self.lease_seconds,
         )
-        await asyncio.gather(*(self._run_job(j) for j in jobs))
+        outcomes = await asyncio.gather(*(self._run_job(j) for j in jobs), return_exceptions=True)
+        for outcome in outcomes:
+            if isinstance(outcome, Exception):
+                log.error("job task crashed", exc_info=outcome)
         return len(jobs)
 
     async def _run_job(self, job: Job) -> None:
@@ -68,6 +72,7 @@ class Worker:
         result: Mapping[str, Any] | None = None
         try:
             result = await work
+            json.dumps(result)  # a result that cannot be stored is a failure of the job
         except asyncio.CancelledError:
             if lost.is_set():
                 return  # lease lost: someone else owns the job, touch nothing
@@ -78,16 +83,20 @@ class Worker:
             beat.cancel()
         # ponytail: no in-process retry; retries are rescheduled through run_at so a crash loop
         # still reaches dead
-        if error is not None:
-            await fail(self.engine, job.id, self.worker_id, job.attempts, error)
-        else:
-            await complete(
-                self.engine,
-                job.id,
-                self.worker_id,
-                job.attempts,
-                None if result is None else dict(result),
-            )
+        try:
+            if error is not None:
+                await fail(self.engine, job.id, self.worker_id, job.attempts, error)
+            else:
+                await complete(
+                    self.engine,
+                    job.id,
+                    self.worker_id,
+                    job.attempts,
+                    None if result is None else dict(result),
+                )
+        except Exception:
+            # Transient DB error: the lease expires and the reaper reschedules the job.
+            log.exception("could not record the outcome of job %s", job.id)
 
     async def _beat(self, job: Job, work: "asyncio.Future[Any]", lost: asyncio.Event) -> None:
         while True:

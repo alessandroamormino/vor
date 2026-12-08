@@ -184,6 +184,30 @@ async def test_failing_handler_backs_off_then_dies(engine: AsyncEngine, tenant: 
     assert d["status"] == "dead" and d["finished_at"] is not None
 
 
+async def test_unserialisable_result_is_a_recorded_failure(
+    engine: AsyncEngine, tenant: UUID
+) -> None:
+    async def bad(job: Job) -> dict[str, Any]:
+        return {"x": object()}
+
+    job_id = await put(engine, tenant, "bad", max_attempts=1)
+    await Worker(engine, worker_id="w", handlers={"bad": bad}).run_once()
+    r = await row(engine, job_id)
+    assert r["status"] == "dead" and r["last_error"].startswith("TypeError")
+
+
+async def test_a_failing_completion_does_not_break_the_batch(
+    engine: AsyncEngine, tenant: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*args: Any, **kwargs: Any) -> bool:
+        raise ConnectionError("db went away")
+
+    monkeypatch.setattr("vor.jobs.worker.complete", broken)
+    ids = [await put(engine, tenant), await put(engine, tenant)]
+    assert await Worker(engine, worker_id="w", concurrency=2).run_once() == 2
+    assert [(await row(engine, i))["status"] for i in ids] == ["running", "running"]
+
+
 async def test_unknown_kind_fails_the_job(engine: AsyncEngine, tenant: UUID) -> None:
     job_id = await put(engine, tenant, "nope", max_attempts=1)
     await Worker(engine, worker_id="w").run_once()
