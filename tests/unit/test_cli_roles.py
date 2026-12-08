@@ -13,7 +13,7 @@ def _no_db_url(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_help_lists_roles() -> None:
     out = CliRunner().invoke(main, ["--help"]).output
-    for role in ("migrate", "api", "openapi"):
+    for role in ("migrate", "api", "openapi", "worker", "all", "jobs"):
         assert role in out
 
 
@@ -21,7 +21,7 @@ def test_unknown_role_exits_2() -> None:
     assert CliRunner().invoke(main, ["bogus"]).exit_code == 2
 
 
-@pytest.mark.parametrize("role", ["api", "migrate"])
+@pytest.mark.parametrize("role", ["api", "migrate", "worker", "all"])
 def test_db_roles_name_missing_url(role: str) -> None:
     result = CliRunner().invoke(main, [role])
     assert result.exit_code == 1
@@ -37,3 +37,8 @@ def test_openapi_is_deterministic_and_db_free() -> None:
     assert parsed["info"]["version"] == "1"
     assert sorted(parsed["paths"]) == ["/v1/health"]
     assert first.output == json.dumps(parsed, indent=2, sort_keys=True) + "\n"
+
+
+def test_jobs_enqueue_rejects_invalid_payload() -> None:
+    result = CliRunner().invoke(main, ["jobs", "enqueue", "noop", "--payload", "{bad"])
+    assert result.exit_code == 2

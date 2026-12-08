@@ -1,13 +1,20 @@
 import asyncio
 import json
+import os
+import signal
+import socket
 from pathlib import Path
+from typing import Any
 
 import click
 import uvicorn
 
 from vor.api.app import create_app
+from vor.core.db import create_engine, default_tenant_id
 from vor.core.settings import MissingDatabaseURL, Settings
 from vor.db.migrate import head_revision, upgrade
+from vor.jobs.queue import enqueue, stats
+from vor.jobs.worker import Worker
 
 
 def _dsn(settings: Settings) -> str:
@@ -39,6 +46,112 @@ def api() -> None:
         uvicorn.Config(create_app(settings), host=settings.http_host, port=settings.http_port)
     )
     asyncio.run(server.serve())
+
+
+def _new_worker(dsn: str) -> Worker:
+    return Worker(create_engine(dsn), worker_id=f"{socket.gethostname()}:{os.getpid()}")
+
+
+async def _run_worker(dsn: str) -> None:
+    worker = _new_worker(dsn)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    try:
+        await worker.run(stop)
+    finally:
+        await worker.engine.dispose()
+
+
+@main.command()
+def worker() -> None:
+    """Run the job worker."""
+    asyncio.run(_run_worker(_dsn(Settings())))
+
+
+async def _run_all(settings: Settings, dsn: str) -> None:
+    worker = _new_worker(dsn)
+    stop = asyncio.Event()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(settings), host=settings.http_host, port=settings.http_port)
+    )
+    task = asyncio.create_task(worker.run(stop))
+    # A crashed worker must not leave a half-alive process: stop the API too.
+    task.add_done_callback(lambda _: setattr(server, "should_exit", True))
+    try:
+        await server.serve()  # uvicorn handles SIGTERM/SIGINT
+    finally:
+        stop.set()
+        try:
+            await task
+        finally:
+            await worker.engine.dispose()
+
+
+@main.command(name="all")
+def all_() -> None:
+    """Serve the API and run the worker in one process."""
+    settings = Settings()
+    asyncio.run(_run_all(settings, _dsn(settings)))
+
+
+def _payload(_ctx: click.Context, _param: click.Parameter, value: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise click.BadParameter(f"invalid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise click.BadParameter("must be a JSON object")
+    return parsed
+
+
+@main.group()
+def jobs() -> None:
+    """Inspect and feed the job queue."""
+
+
+@jobs.command(name="enqueue")
+@click.argument("kind")
+@click.option("--payload", default="{}", callback=_payload, help="JSON object.")
+@click.option("--dedupe-key", default=None)
+@click.option("--queue", default="default")
+def jobs_enqueue(kind: str, payload: dict[str, Any], dedupe_key: str | None, queue: str) -> None:
+    """Enqueue a job of KIND."""
+    dsn = _dsn(Settings())
+
+    async def go() -> int | None:
+        engine = create_engine(dsn)
+        try:
+            async with engine.begin() as conn:
+                return await enqueue(
+                    conn,
+                    tenant_id=await default_tenant_id(conn),
+                    kind=kind,
+                    payload=payload,
+                    queue=queue,
+                    dedupe_key=dedupe_key,
+                )
+        finally:
+            await engine.dispose()
+
+    job_id = asyncio.run(go())
+    click.echo("deduplicated" if job_id is None else str(job_id))
+
+
+@jobs.command(name="stats")
+def jobs_stats() -> None:
+    """Print job counts per status as JSON."""
+    dsn = _dsn(Settings())
+
+    async def go() -> dict[str, int]:
+        engine = create_engine(dsn)
+        try:
+            return await stats(engine)
+        finally:
+            await engine.dispose()
+
+    click.echo(json.dumps(asyncio.run(go())))
 
 
 @main.command()
