@@ -1,3 +1,4 @@
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -6,6 +7,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
+
+from vor.db.migrate import upgrade
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTENSIONS_SQL = ROOT / "postgres" / "initdb" / "10-extensions.sql"
@@ -61,3 +64,17 @@ async def make_database(admin_url: str) -> AsyncIterator[MakeDatabase]:
         for name in created:
             await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     await admin.dispose()
+
+
+@pytest.fixture(scope="session")
+async def migrated_url(make_database: MakeDatabase) -> str:
+    url = await make_database()
+    await asyncio.to_thread(upgrade, url)
+    return url
+
+
+@pytest.fixture(scope="session")
+def app_role_url(migrated_url: str) -> str:
+    password = os.environ.get("VOR_TEST_APP_PASSWORD", "vor_app_dev")
+    url = make_url(migrated_url).set(username="vor_app", password=password)
+    return url.render_as_string(hide_password=False)
