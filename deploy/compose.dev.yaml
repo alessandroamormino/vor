@@ -1,0 +1,24 @@
+# Dev/test only: fixed passwords, loopback port, throwaway data. Deployment files live next to it.
+services:
+  postgres:
+    build:
+      context: ../postgres
+      args:
+        PG_MAJOR: "${PG_MAJOR:-18}"
+    image: vor-postgres:dev-${PG_MAJOR:-18}
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: vor
+      VOR_OWNER_PASSWORD: vor_owner_dev
+      VOR_APP_PASSWORD: vor_app_dev
+    ports:
+      - "127.0.0.1:${VOR_DEV_PG_PORT:-5432}:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      # TCP on purpose: the initdb temp server listens on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "vor"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
