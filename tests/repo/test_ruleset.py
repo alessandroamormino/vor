@@ -77,18 +77,19 @@ def _fake_gh(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
-@pytest.mark.parametrize("missing", ["GH_OWNER", "GH_REPO"])
-def test_scripts_refuse_without_owner_and_repo_before_calling_gh(
-    script: Path, missing: str, tmp_path: Path
+@pytest.mark.parametrize("repo", [None, "r", "o/", "/r"])
+def test_scripts_refuse_without_owner_slash_repo_before_calling_gh(
+    script: Path, repo: str | None, tmp_path: Path
 ) -> None:
     bindir, marker = _fake_gh(tmp_path)
-    env = {"PATH": f"{bindir}:/usr/bin:/bin", "GH_OWNER": "o", "GH_REPO": "r"}
-    del env[missing]
+    env = {"PATH": f"{bindir}:/usr/bin:/bin"}
+    if repo is not None:
+        env["GH_REPO"] = repo
     result = subprocess.run(
         ["bash", str(script)], env=env, cwd=ROOT, capture_output=True, text=True, check=False
     )
     assert result.returncode != 0
-    assert f"set {missing}" in result.stderr
+    assert "set GH_REPO=<owner>/<repo>" in result.stderr
     assert not marker.exists()
 
 
@@ -125,7 +126,7 @@ def _verify(tmp_path: Path, mutate: Any = None) -> subprocess.CompletedProcess[s
         "esac\n"
     )
     gh.chmod(0o755)
-    env = {"PATH": f"{bindir}:/usr/bin:/bin", "GH_OWNER": "o", "GH_REPO": "r"}
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "GH_REPO": "o/r"}
     return subprocess.run(
         ["bash", str(SCRIPTS[1])], env=env, cwd=ROOT, capture_output=True, text=True, check=False
     )
@@ -168,7 +169,7 @@ def test_pr_template_has_no_attribution() -> None:
 
 def test_owner_is_parametrised_not_hard_coded() -> None:
     for script in SCRIPTS:
-        assert "GH_OWNER" in script.read_text()
+        assert "GH_REPO" in script.read_text()
     strings: list[str] = []
     numbers: list[int] = []
 

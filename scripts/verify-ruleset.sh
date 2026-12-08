@@ -2,19 +2,21 @@
 # Read-only: compares the live repository settings with .github/rulesets/main.json and the settings
 # applied by scripts/bootstrap-github.sh. Prints `ruleset OK` or every mismatch.
 #
-#   GH_OWNER=<user-or-org> GH_REPO=<repo> scripts/verify-ruleset.sh
+#   GH_REPO=<owner>/<repo> scripts/verify-ruleset.sh
 set -euo pipefail
 
-: "${GH_OWNER:?set GH_OWNER}" "${GH_REPO:?set GH_REPO}"
+: "${GH_REPO:?set GH_REPO=<owner>/<repo>}"
+# Same variable and format as the gh CLI, so exporting it also points every gh command at the repo.
+[[ $GH_REPO == ?*/?* ]] || { echo "set GH_REPO=<owner>/<repo> (got: $GH_REPO)" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
-repo="repos/$GH_OWNER/$GH_REPO"
+repo="repos/$GH_REPO"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 id=$(gh api "$repo/rulesets" --jq '.[] | select(.name == "main") | .id' | head -n 1)
 if [ -z "$id" ]; then
-  echo "mismatch: no ruleset named 'main' on $GH_OWNER/$GH_REPO" >&2
+  echo "mismatch: no ruleset named 'main' on $GH_REPO" >&2
   exit 1
 fi
 gh api "$repo/rulesets/$id" >"$tmp/ruleset.json"
