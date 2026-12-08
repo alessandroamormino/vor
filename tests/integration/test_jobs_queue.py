@@ -169,8 +169,8 @@ async def test_reaper_requeues_or_kills_expired_leases(engine: AsyncEngine, tena
                     )
                 ).scalar_one()
             )
-    assert await q.reap(engine) == 2  # type: ignore[attr-defined]
-    retried, died = (await row(engine, i) for i in ids)
+    assert await q.reap(engine) == 2
+    retried, died = [await row(engine, i) for i in ids]
     assert (retried["status"], retried["locked_by"]) == ("queued", None)
     assert retried["last_error"] == "lease expired"
     assert died["status"] == "dead" and died["finished_at"] is not None
@@ -179,8 +179,8 @@ async def test_reaper_requeues_or_kills_expired_leases(engine: AsyncEngine, tena
 async def test_heartbeat_extends_only_the_owners_lease(engine: AsyncEngine, tenant: UUID) -> None:
     job_id = await put(engine, tenant)
     await claim(engine, worker_id="w1", lease_seconds=1)
-    assert await q.heartbeat(engine, job_id, "w1", 60) is True  # type: ignore[attr-defined]
-    assert await q.heartbeat(engine, job_id, "other", 60) is False  # type: ignore[attr-defined]
+    assert await q.heartbeat(engine, job_id, "w1", 60) is True
+    assert await q.heartbeat(engine, job_id, "other", 60) is False
 
 
 async def test_lost_lease_cancels_the_handler(engine: AsyncEngine, tenant: UUID) -> None:

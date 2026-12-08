@@ -1,10 +1,13 @@
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from vor.jobs.queue import Job, claim, complete, fail
+from vor.jobs.queue import Job, claim, complete, fail, heartbeat
+
+log = logging.getLogger(__name__)
 
 Handler = Callable[[Job], Awaitable[Mapping[str, Any] | None]]
 
@@ -53,14 +56,43 @@ class Worker:
         if handler is None:
             await fail(self.engine, job.id, self.worker_id, f"unknown job kind: {job.kind}")
             return
+        work = asyncio.ensure_future(handler(job))
+        lost = asyncio.Event()
+        beat = asyncio.create_task(self._beat(job, work, lost))
+        error: str | None = None
+        result: Mapping[str, Any] | None = None
         try:
-            result = await handler(job)
+            result = await work
+        except asyncio.CancelledError:
+            if lost.is_set():
+                return  # lease lost: someone else owns the job, touch nothing
+            raise  # stop path: the job stays running and the reaper recovers it after the lease
         except Exception as exc:
-            await fail(self.engine, job.id, self.worker_id, f"{type(exc).__name__}: {exc}")
-            return
-        await complete(
-            self.engine, job.id, self.worker_id, None if result is None else dict(result)
-        )
+            error = f"{type(exc).__name__}: {exc}"
+        finally:
+            beat.cancel()
+        # ponytail: no in-process retry; retries are rescheduled through run_at so a crash loop
+        # still reaches dead
+        if error is not None:
+            await fail(self.engine, job.id, self.worker_id, error)
+        else:
+            await complete(
+                self.engine, job.id, self.worker_id, None if result is None else dict(result)
+            )
+
+    async def _beat(self, job: Job, work: "asyncio.Future[Any]", lost: asyncio.Event) -> None:
+        while True:
+            await asyncio.sleep(self.lease_seconds / 3)
+            try:
+                alive = await heartbeat(self.engine, job.id, self.worker_id, self.lease_seconds)
+            except Exception:
+                log.warning("heartbeat failed for job %s", job.id, exc_info=True)
+                continue  # transient DB error: keep trying until the lease really expires
+            if not alive:
+                log.warning("lease lost for job %s", job.id)
+                lost.set()
+                work.cancel()
+                return
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

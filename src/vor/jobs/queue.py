@@ -158,6 +158,36 @@ async def fail(engine: AsyncEngine, job_id: int, worker_id: str, error: str) -> 
     return None if row is None else str(row[0])
 
 
+async def heartbeat(engine: AsyncEngine, job_id: int, worker_id: str, lease_seconds: float) -> bool:
+    """Extend the lease. False means the lease was lost and the handler must stop."""
+    async with engine.begin() as conn:
+        res = await conn.execute(
+            text(
+                """
+                UPDATE jobs SET locked_until = now() + make_interval(
+                  secs => CAST(:lease AS double precision))
+                WHERE id = :id AND locked_by = :worker AND status = 'running'
+                """
+            ),
+            {"id": job_id, "worker": worker_id, "lease": lease_seconds},
+        )
+    return res.rowcount == 1
+
+
+async def reap(engine: AsyncEngine) -> int:
+    """Reschedule (or kill) running jobs whose lease expired. Safe to call from every worker."""
+    async with engine.begin() as conn:
+        res = await conn.execute(
+            text(
+                f"UPDATE jobs SET {_RESCHEDULE_SET} WHERE id IN ("  # constant fragment, no values
+                "SELECT id FROM jobs WHERE status = 'running' AND locked_until < now() "
+                "FOR UPDATE SKIP LOCKED)"
+            ),
+            {"error": "lease expired"},
+        )
+    return int(res.rowcount)
+
+
 async def stats(engine: AsyncEngine) -> dict[str, int]:
     async with engine.connect() as conn:
         rows = (await conn.execute(text("SELECT status, count(*) FROM jobs GROUP BY status"))).all()
