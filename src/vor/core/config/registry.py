@@ -1,5 +1,7 @@
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 # Precedence low -> high. Deployment settings (database URL, bind, profile name) live in
 # vor.core.settings.Settings and are deliberately not registry keys.
@@ -20,9 +22,27 @@ _OPERATIONAL: frozenset[Layer] = frozenset({"profile", "env", "org"})
 _ANY: frozenset[Layer] = frozenset({"profile", "env", "org", "space"})
 
 _SETTINGS = [
-    Setting("jobs.concurrency", int, 1, _OPERATIONAL, help="Jobs a worker runs in parallel."),
-    Setting("jobs.lease_seconds", int, 30, _OPERATIONAL, help="Job lease before it is reclaimed."),
-    Setting("jobs.poll_seconds", float, 5.0, _OPERATIONAL, help="Worker poll interval."),
+    Setting(
+        "jobs.concurrency",
+        Annotated[int, Field(ge=1, le=64)],
+        1,
+        _OPERATIONAL,
+        help="Jobs a worker runs in parallel.",
+    ),
+    Setting(
+        "jobs.lease_seconds",
+        Annotated[int, Field(ge=3)],
+        30,
+        _OPERATIONAL,
+        help="Job lease before it is reclaimed.",
+    ),
+    Setting(
+        "jobs.poll_seconds",
+        Annotated[float, Field(gt=0)],
+        5.0,
+        _OPERATIONAL,
+        help="Worker poll interval.",
+    ),
     Setting("modules.ocr.enabled", bool, False, _ANY, help="Run OCR on scanned content."),
     Setting("modules.reranker.enabled", bool, False, _ANY, help="Rerank search results."),
     Setting("modules.llm_answers.enabled", bool, False, _ANY, help="Allow on-demand LLM answers."),

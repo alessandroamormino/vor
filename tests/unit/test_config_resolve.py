@@ -115,3 +115,21 @@ def test_env_mapping() -> None:
     with pytest.raises(ConfigError) as err:
         env_layer({"VOR_NOPE__X": "1"})
     assert "VOR_NOPE__X" in str(err.value)
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("jobs.concurrency", 0),
+        ("jobs.concurrency", -1),
+        ("jobs.concurrency", 65),
+        ("jobs.lease_seconds", 0),
+        ("jobs.lease_seconds", 2),
+        ("jobs.poll_seconds", 0),
+        ("jobs.poll_seconds", -1.5),
+    ],
+)
+def test_job_settings_reject_values_that_break_the_worker(key: str, bad: Any) -> None:
+    with pytest.raises(ConfigError) as err:
+        _resolve(org={key: bad})
+    assert key in str(err.value)
