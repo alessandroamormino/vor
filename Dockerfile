@@ -8,7 +8,7 @@ COPY web web
 RUN npm ci --prefix clients/ts && npm --prefix clients/ts run build \
     && npm ci --prefix web && npm --prefix web run build
 
-FROM python:3.13-slim-trixie AS py
+FROM python:3.15-slim-trixie AS py
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 ENV UV_PYTHON_DOWNLOADS=0 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
@@ -20,7 +20,7 @@ COPY pyproject.toml uv.lock ./
 COPY src src
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
 
-FROM python:3.13-slim-trixie
+FROM python:3.15-slim-trixie
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin vor
 COPY --from=py /app/.venv /app/.venv
 COPY --from=web /src/web/build /app/web
