@@ -47,6 +47,7 @@ select = ["E", "F", "I", "UP", "B", "ASYNC"]
 [tool.mypy]
 strict = true
 python_version = "3.13"
+mypy_path = "src"
 
 [[tool.mypy.overrides]]
 module = ["asyncpg", "asyncpg.*"]
