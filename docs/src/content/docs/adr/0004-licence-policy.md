@@ -18,7 +18,8 @@ owner has not yet chosen the licence of vor itself (D-1).
 - A stdlib-only gate reads the resolved Python and npm dependency trees and applies a policy file with
   three classes. `deny` fails hard (AGPL, GPL, LGPL, SSPL, BUSL, Elastic, CC-BY-NC, Commons Clause,
   proprietary). `review` fails unless the package is a documented exception (MPL, EPL, CDDL, unknown,
-  unlicensed). Everything else passes. An `OR` expression passes if any alternative is clean.
+  unlicensed, and any licence string that is not on the `allow` list of permissive SPDX ids). Only
+  allow-listed licences pass. An `OR` expression passes if any alternative is clean.
 - MPL-2.0 is allowed only for dev and build scope, as exceptions with a written reason (D-7), for
   example `pathspec`, `certifi` while httpx is test-only, and `lightningcss`. Runtime MPL needs a new
   owner decision; the gate fails on it.
