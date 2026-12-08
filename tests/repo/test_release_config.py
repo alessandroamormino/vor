@@ -36,6 +36,10 @@ def test_release_please_config_covers_python_package_and_extra_files() -> None:
     assert pkg["include-component-in-tag"] is False
     paths = {f["path"] for f in pkg["extra-files"]}
     assert paths == {"web/package.json", "clients/ts/package.json", "docs/package.json", "uv.lock"}
+    # release-please parses TOML into tagged values ({value, start, end}), so a filter must compare
+    # `.value`; `@.name=='vor'` matches nothing and the release PR fails `uv sync --locked`.
+    (lock,) = [f for f in pkg["extra-files"] if f["path"] == "uv.lock"]
+    assert lock["jsonpath"] == "$.package[?(@.name.value=='vor')].version"
 
 
 def test_manifest_version_matches_pyproject() -> None:
