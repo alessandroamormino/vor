@@ -6,6 +6,7 @@ import signal
 import socket
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import click
 import uvicorn
@@ -87,7 +88,8 @@ async def _new_worker(dsn: str, settings: Settings) -> Worker:
         log.info("%s = %s (%s)", key, cfg[key].value, cfg[key].source)
     return Worker(
         engine,
-        worker_id=f"{socket.gethostname()}:{os.getpid()}",
+        # unique per process: containers share hostnames and pid 1
+        worker_id=f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}",
         concurrency=cfg["jobs.concurrency"].value,
         lease_seconds=cfg["jobs.lease_seconds"].value,
         poll_seconds=cfg["jobs.poll_seconds"].value,

@@ -57,7 +57,9 @@ class Worker:
         # Dispatch by dict lookup only: never import a handler by string.
         handler = self.handlers.get(job.kind)
         if handler is None:
-            await fail(self.engine, job.id, self.worker_id, f"unknown job kind: {job.kind}")
+            await fail(
+                self.engine, job.id, self.worker_id, job.attempts, f"unknown job kind: {job.kind}"
+            )
             return
         work = asyncio.ensure_future(handler(job))
         lost = asyncio.Event()
@@ -77,17 +79,23 @@ class Worker:
         # ponytail: no in-process retry; retries are rescheduled through run_at so a crash loop
         # still reaches dead
         if error is not None:
-            await fail(self.engine, job.id, self.worker_id, error)
+            await fail(self.engine, job.id, self.worker_id, job.attempts, error)
         else:
             await complete(
-                self.engine, job.id, self.worker_id, None if result is None else dict(result)
+                self.engine,
+                job.id,
+                self.worker_id,
+                job.attempts,
+                None if result is None else dict(result),
             )
 
     async def _beat(self, job: Job, work: "asyncio.Future[Any]", lost: asyncio.Event) -> None:
         while True:
             await asyncio.sleep(self.lease_seconds / 3)
             try:
-                alive = await heartbeat(self.engine, job.id, self.worker_id, self.lease_seconds)
+                alive = await heartbeat(
+                    self.engine, job.id, self.worker_id, job.attempts, self.lease_seconds
+                )
             except Exception:
                 log.warning("heartbeat failed for job %s", job.id, exc_info=True)
                 continue  # transient DB error: keep trying until the lease really expires

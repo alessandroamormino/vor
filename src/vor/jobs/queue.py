@@ -133,43 +133,59 @@ async def claim(
 
 
 async def complete(
-    engine: AsyncEngine, job_id: int, worker_id: str, result: dict[str, Any] | None = None
+    engine: AsyncEngine,
+    job_id: int,
+    worker_id: str,
+    attempts: int,
+    result: dict[str, Any] | None = None,
 ) -> bool:
-    """Fenced on locked_by: a worker that lost its lease changes nothing."""
+    """Fenced on locked_by and attempts: a worker that lost its lease changes nothing."""
     async with engine.begin() as conn:
         res = await conn.execute(
             text(
                 """
                 UPDATE jobs SET status = 'succeeded', finished_at = now(),
                   result = CAST(:result AS jsonb), locked_by = NULL, locked_until = NULL
-                WHERE id = :id AND locked_by = :worker AND status = 'running'
+                WHERE id = :id AND locked_by = :worker AND attempts = :attempts
+                  AND status = 'running'
                 """
             ),
             {
                 "id": job_id,
                 "worker": worker_id,
+                "attempts": attempts,
                 "result": None if result is None else json.dumps(result),
             },
         )
     return res.rowcount == 1
 
 
-async def fail(engine: AsyncEngine, job_id: int, worker_id: str, error: str) -> str | None:
+async def fail(
+    engine: AsyncEngine, job_id: int, worker_id: str, attempts: int, error: str
+) -> str | None:
     """Fenced. Returns the new status ('queued' or 'dead'), or None when the lease was lost."""
     async with engine.begin() as conn:
         row = (
             await conn.execute(
                 text(
                     f"UPDATE jobs SET {_RESCHEDULE_SET} "  # constant fragment, no values
-                    "WHERE id = :id AND locked_by = :worker AND status = 'running' RETURNING status"
+                    "WHERE id = :id AND locked_by = :worker AND attempts = :attempts "
+                    "AND status = 'running' RETURNING status"
                 ),
-                {"id": job_id, "worker": worker_id, "error": error[:ERROR_MAX]},
+                {
+                    "id": job_id,
+                    "worker": worker_id,
+                    "attempts": attempts,
+                    "error": error[:ERROR_MAX],
+                },
             )
         ).first()
     return None if row is None else str(row[0])
 
 
-async def heartbeat(engine: AsyncEngine, job_id: int, worker_id: str, lease_seconds: float) -> bool:
+async def heartbeat(
+    engine: AsyncEngine, job_id: int, worker_id: str, attempts: int, lease_seconds: float
+) -> bool:
     """Extend the lease. False means the lease was lost and the handler must stop."""
     async with engine.begin() as conn:
         res = await conn.execute(
@@ -177,10 +193,11 @@ async def heartbeat(engine: AsyncEngine, job_id: int, worker_id: str, lease_seco
                 """
                 UPDATE jobs SET locked_until = now() + make_interval(
                   secs => CAST(:lease AS double precision))
-                WHERE id = :id AND locked_by = :worker AND status = 'running'
+                WHERE id = :id AND locked_by = :worker AND attempts = :attempts
+                  AND status = 'running'
                 """
             ),
-            {"id": job_id, "worker": worker_id, "lease": lease_seconds},
+            {"id": job_id, "worker": worker_id, "attempts": attempts, "lease": lease_seconds},
         )
     return res.rowcount == 1
 

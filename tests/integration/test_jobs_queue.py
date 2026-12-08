@@ -137,7 +137,7 @@ async def test_fail_and_reap_with_a_queued_twin_do_not_raise(
         )
         twin = await put(engine, tenant, dedupe_key=key)
         if key == "fail":
-            assert await fail(engine, job_id, "w1", "boom") == "queued"
+            assert await fail(engine, job_id, "w1", 1, "boom") == "queued"
         else:
             assert await q.reap(engine) == 1
         r = await row(engine, job_id)
@@ -196,10 +196,27 @@ async def test_completion_and_failure_are_fenced(engine: AsyncEngine, tenant: UU
     job_id = await put(engine, tenant)
     [job] = await claim(engine, worker_id="w1")
     assert job.id == job_id
-    assert await complete(engine, job_id, "other-worker") is False
-    assert await fail(engine, job_id, "other-worker", "x") is None
+    assert await complete(engine, job_id, "other-worker", job.attempts) is False
+    assert await fail(engine, job_id, "other-worker", job.attempts, "x") is None
     r = await row(engine, job_id)
     assert (r["status"], r["locked_by"]) == ("running", "w1")
+
+
+async def test_a_stale_attempt_cannot_touch_the_reclaimed_job(
+    engine: AsyncEngine, tenant: UUID
+) -> None:
+    """Same worker id, later attempt: the first attempt's handler is fenced out."""
+    job_id = await put(engine, tenant)
+    [first] = await claim(engine, worker_id="w")
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE jobs SET status = 'queued', run_at = now()"))
+    [second] = await claim(engine, worker_id="w")
+    assert (first.attempts, second.attempts) == (1, 2)
+    assert await q.heartbeat(engine, job_id, "w", first.attempts, 60) is False
+    assert await fail(engine, job_id, "w", first.attempts, "stale") is None
+    assert await complete(engine, job_id, "w", first.attempts) is False
+    assert (await row(engine, job_id))["status"] == "running"
+    assert await complete(engine, job_id, "w", second.attempts) is True
 
 
 async def test_reaper_requeues_or_kills_expired_leases(engine: AsyncEngine, tenant: UUID) -> None:
@@ -228,9 +245,9 @@ async def test_reaper_requeues_or_kills_expired_leases(engine: AsyncEngine, tena
 
 async def test_heartbeat_extends_only_the_owners_lease(engine: AsyncEngine, tenant: UUID) -> None:
     job_id = await put(engine, tenant)
-    await claim(engine, worker_id="w1", lease_seconds=1)
-    assert await q.heartbeat(engine, job_id, "w1", 60) is True
-    assert await q.heartbeat(engine, job_id, "other", 60) is False
+    [job] = await claim(engine, worker_id="w1", lease_seconds=1)
+    assert await q.heartbeat(engine, job_id, "w1", job.attempts, 60) is True
+    assert await q.heartbeat(engine, job_id, "other", job.attempts, 60) is False
 
 
 async def test_lost_lease_cancels_the_handler(engine: AsyncEngine, tenant: UUID) -> None:
