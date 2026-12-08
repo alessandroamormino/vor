@@ -13,7 +13,18 @@ ERROR_MAX = 2000
 
 # fail() and reap() share this SET clause so backoff and dead logic cannot diverge.
 # attempts is counted at claim, so a crash loop still reaches 'dead'.
+# dedupe_key: a follow-up with the same key may already be queued while this job ran (see the
+# jobs_dedupe index). Requeueing under the same key would violate that index, so the returning
+# job sheds its key; the queued twin already covers any change that arrived meanwhile. Two expired
+# twins reaped in one statement see neither as queued, so the higher id sheds its key.
 _RESCHEDULE_SET = """
+    dedupe_key = CASE WHEN dedupe_key IS NOT NULL AND EXISTS (
+        SELECT 1 FROM jobs twin
+        WHERE twin.tenant_id = jobs.tenant_id AND twin.queue = jobs.queue
+          AND twin.dedupe_key = jobs.dedupe_key
+          AND (twin.status = 'queued'
+               OR (twin.status = 'running' AND twin.locked_until < now() AND twin.id < jobs.id))
+      ) THEN NULL ELSE dedupe_key END,
     status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
     run_at = now() + make_interval(
         secs => LEAST(300, 5 * power(2, attempts - 1)) * (0.5 + random())),
@@ -122,43 +133,59 @@ async def claim(
 
 
 async def complete(
-    engine: AsyncEngine, job_id: int, worker_id: str, result: dict[str, Any] | None = None
+    engine: AsyncEngine,
+    job_id: int,
+    worker_id: str,
+    attempts: int,
+    result: dict[str, Any] | None = None,
 ) -> bool:
-    """Fenced on locked_by: a worker that lost its lease changes nothing."""
+    """Fenced on locked_by and attempts: a worker that lost its lease changes nothing."""
     async with engine.begin() as conn:
         res = await conn.execute(
             text(
                 """
                 UPDATE jobs SET status = 'succeeded', finished_at = now(),
                   result = CAST(:result AS jsonb), locked_by = NULL, locked_until = NULL
-                WHERE id = :id AND locked_by = :worker AND status = 'running'
+                WHERE id = :id AND locked_by = :worker AND attempts = :attempts
+                  AND status = 'running'
                 """
             ),
             {
                 "id": job_id,
                 "worker": worker_id,
+                "attempts": attempts,
                 "result": None if result is None else json.dumps(result),
             },
         )
     return res.rowcount == 1
 
 
-async def fail(engine: AsyncEngine, job_id: int, worker_id: str, error: str) -> str | None:
+async def fail(
+    engine: AsyncEngine, job_id: int, worker_id: str, attempts: int, error: str
+) -> str | None:
     """Fenced. Returns the new status ('queued' or 'dead'), or None when the lease was lost."""
     async with engine.begin() as conn:
         row = (
             await conn.execute(
                 text(
                     f"UPDATE jobs SET {_RESCHEDULE_SET} "  # constant fragment, no values
-                    "WHERE id = :id AND locked_by = :worker AND status = 'running' RETURNING status"
+                    "WHERE id = :id AND locked_by = :worker AND attempts = :attempts "
+                    "AND status = 'running' RETURNING status"
                 ),
-                {"id": job_id, "worker": worker_id, "error": error[:ERROR_MAX]},
+                {
+                    "id": job_id,
+                    "worker": worker_id,
+                    "attempts": attempts,
+                    "error": error[:ERROR_MAX],
+                },
             )
         ).first()
     return None if row is None else str(row[0])
 
 
-async def heartbeat(engine: AsyncEngine, job_id: int, worker_id: str, lease_seconds: float) -> bool:
+async def heartbeat(
+    engine: AsyncEngine, job_id: int, worker_id: str, attempts: int, lease_seconds: float
+) -> bool:
     """Extend the lease. False means the lease was lost and the handler must stop."""
     async with engine.begin() as conn:
         res = await conn.execute(
@@ -166,10 +193,11 @@ async def heartbeat(engine: AsyncEngine, job_id: int, worker_id: str, lease_seco
                 """
                 UPDATE jobs SET locked_until = now() + make_interval(
                   secs => CAST(:lease AS double precision))
-                WHERE id = :id AND locked_by = :worker AND status = 'running'
+                WHERE id = :id AND locked_by = :worker AND attempts = :attempts
+                  AND status = 'running'
                 """
             ),
-            {"id": job_id, "worker": worker_id, "lease": lease_seconds},
+            {"id": job_id, "worker": worker_id, "attempts": attempts, "lease": lease_seconds},
         )
     return res.rowcount == 1
 

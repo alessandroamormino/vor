@@ -1,9 +1,14 @@
 # Licence policy for tools/license_gate.py (ADR 0004, owner decisions D-1 and D-7).
 #
 # deny:   hard failure in every scope; can never be listed as an exception.
+# allow:  the only licences that pass (permissive SPDX ids plus the spellings package metadata
+#         uses for them). Matched case-insensitively against one alternative of an expression,
+#         ignoring any `WITH <exception>` clause. Anything else, including a string nobody has
+#         seen before, is treated as review.
 # review: fails unless an exception entry names the package, its dev/build scope and the exact
 #         licence string. Runtime review-class licences always fail (D-7: a runtime exception
-#         needs a new owner decision, not an entry here).
+#         needs a new owner decision, not an entry here). Also the class of anything not in
+#         `allow`. The patterns below name the known copyleft-ish families for clearer reports.
 # Patterns are case-insensitive regexes matched against one alternative of a licence expression.
 # `GPL` deliberately also matches inside LGPL and AGPL. There is NO bare BSL token: BSL-1.0 is the
 # permissive Boost licence.
@@ -33,7 +38,16 @@ review = [
   "\\bCDDL",
   "\\bUNKNOWN\\b",
   "\\bUNLICENSED\\b",
-  "Python-2\\.0",
+]
+
+allow = [
+  # SPDX ids
+  "MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "PostgreSQL",
+  "PSF-2.0", "Python-2.0", "Unlicense", "Zlib", "BlueOak-1.0.0", "CC0-1.0", "CC-BY-4.0", "BSL-1.0",
+  # Trove classifier names, which tools/license_gate.py falls back to when a Python package
+  # declares no SPDX expression
+  "MIT License", "BSD License", "Apache Software License", "ISC License (ISCL)",
+  "Python Software Foundation License", "The Unlicense (Unlicense)",
 ]
 
 # npm projects whose whole dependency tree is build tooling: nothing from node_modules ships in a
@@ -69,9 +83,3 @@ name = "lightningcss-*"
 scope = "build"
 license = "MPL-2.0"
 reason = "platform binaries of lightningcss, optional build tool dependencies; not shipped in any artefact"
-
-[[exception]]
-name = "argparse"
-scope = "build"
-license = "Python-2.0"
-reason = "PSF-style licence (permissive), pulled in by js-yaml in the build and lint toolchain; not shipped"

@@ -46,6 +46,7 @@ class Exc:
 class Policy:
     deny: tuple[re.Pattern[str], ...]
     review: tuple[re.Pattern[str], ...]
+    allow: frozenset[str]  # normalised names, see _key
     exceptions: tuple[Exc, ...]
     npm_build_only: tuple[str, ...] = ()
 
@@ -60,8 +61,13 @@ def _norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()  # PEP 503
 
 
+def _key(name: str) -> str:
+    """Allowlist key: case-folded, one space between words, no `WITH <exception>` clause."""
+    return re.sub(r"\s+with\s+.*$", "", " ".join(name.split()), flags=re.IGNORECASE).lower()
+
+
 def classify(expr: str, policy: Policy) -> Verdict:
-    """deny/review/ok for a licence expression.
+    """deny/review/ok for a licence expression. Only allowlisted licences are ok.
 
     AND segments (`;` or AND) must all pass: the worst wins. Inside a segment `OR` alternatives
     (upper case, as in SPDX) are a free choice: the best wins. Parentheses are flattened, which is
@@ -87,7 +93,8 @@ def _alt(alt: str, policy: Policy) -> Verdict:
         return "deny"
     if any(p.search(alt) for p in policy.review):
         return "review"
-    return "ok"
+    # Allowlist: anything not recognised as permissive needs a human (fails unless excepted).
+    return "ok" if _key(alt) in policy.allow else "review"
 
 
 def load_policy(path: Path) -> Policy:
@@ -96,6 +103,7 @@ def load_policy(path: Path) -> Policy:
     policy = Policy(
         deny=tuple(re.compile(p, re.IGNORECASE) for p in section.get("deny", [])),
         review=tuple(re.compile(p, re.IGNORECASE) for p in section.get("review", [])),
+        allow=frozenset(_key(str(n)) for n in section.get("allow", [])),
         exceptions=(),
     )
     excs: list[Exc] = []
@@ -119,7 +127,7 @@ def load_policy(path: Path) -> Policy:
             raise SystemExit(f"exception {exc.name!r}: a reason is required")
         excs.append(exc)
     build_only = tuple(str(d) for d in data.get("npm", {}).get("build_only", []))
-    return Policy(policy.deny, policy.review, tuple(excs), build_only)
+    return Policy(policy.deny, policy.review, policy.allow, tuple(excs), build_only)
 
 
 def evaluate(pkgs: list[Pkg], policy: Policy) -> Report:

@@ -95,6 +95,48 @@ def test_review(expr: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "expr",
+    [
+        "SEE LICENSE IN LICENSE.md",
+        "Commercial",
+        "Freeware",
+        "CC-BY-SA-4.0",
+        "CC-BY-SA-3.0",
+        "EUPL-1.2",
+        "OSL-3.0",
+        "FSL-1.1-MIT",
+        "Sustainable Use License",
+        "Hippocratic",
+        "MIT AND Commercial",
+        "Commercial OR Freeware",
+    ],
+)
+def test_unrecognised_licences_are_not_ok(expr: str) -> None:
+    """The gate is an allowlist: a string it has never seen needs a human."""
+    assert gate.classify(expr, POLICY) == "review"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "mit",
+        "Apache-2.0 WITH LLVM-exception",
+        "MIT License",
+        "Python-2.0",
+        "BlueOak-1.0.0",
+        "(MIT OR CC0-1.0)",
+    ],
+)
+def test_allowlist_is_case_insensitive_and_ignores_with_clauses(expr: str) -> None:
+    assert gate.classify(expr, POLICY) == "ok"
+
+
+def test_unknown_licence_in_a_package_fails_the_gate() -> None:
+    report = gate.evaluate([gate.Pkg("x", "1", "SEE LICENSE IN LICENSE.md", "runtime")], POLICY)
+    assert not report.ok and "REVIEW x" in report.text
+
+
+@pytest.mark.parametrize(
     ("expr", "want"),
     [
         ("GPL-2.0 OR MIT", "ok"),

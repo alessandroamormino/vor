@@ -28,7 +28,7 @@ Install dependencies and run lint, types and tests as described in
 
 ## Dependencies and models
 
-- A new dependency must pass the licence gate, which fails on copyleft and non-commercial licences; see
+- A new dependency must pass the licence gate, which passes only allow-listed permissive licences and fails everything else; see
   [ADR 0004](docs/src/content/docs/adr/0004-licence-policy.md).
 - New model weights need a row in `MODELS.md` (licence, pinned revision, checksum). Weights themselves are
   never committed.

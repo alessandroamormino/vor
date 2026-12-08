@@ -66,9 +66,17 @@ STATEMENTS = [
           ELSE source_id IS NULL AND external_key IS NULL
         END
       ),
+      CHECK (kind NOT IN ('user','group','space_token') OR ref_id IS NOT NULL),
       FOREIGN KEY (tenant_id, source_id) REFERENCES sources (tenant_id, id) ON DELETE CASCADE
     )
     """,
+    # The UNIQUE above is a no-op for kinds whose source_id/external_key are NULL (NULLs are
+    # distinct), so local principals get their own uniqueness: one per local entity, one everyone.
+    """
+    CREATE UNIQUE INDEX principals_local_uq ON principals (tenant_id, kind, ref_id)
+      WHERE kind IN ('user','group','space_token')
+    """,
+    "CREATE UNIQUE INDEX principals_everyone_uq ON principals (tenant_id) WHERE kind = 'everyone'",
     # ACL-01 space roles only. The organisation-level admin lives on the Phase 2 user account.
     """
     CREATE TABLE space_members (
