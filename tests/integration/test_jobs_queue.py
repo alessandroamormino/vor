@@ -17,7 +17,7 @@ from vor.core.db import default_tenant_id
 from vor.db.migrate import upgrade
 from vor.jobs import queue as q
 from vor.jobs.queue import Job, claim, complete, enqueue, fail
-from vor.jobs.worker import Worker
+from vor.jobs.worker import HANDLERS, Worker
 
 # Queue tests commit for real (no rollback fixtures): they race connections and kill processes.
 
@@ -208,6 +208,19 @@ async def test_a_failing_completion_does_not_break_the_batch(
     assert [(await row(engine, i))["status"] for i in ids] == ["running", "running"]
 
 
+async def test_a_hung_handler_times_out_into_a_recorded_failure(
+    engine: AsyncEngine, tenant: UUID
+) -> None:
+    async def hang(job: Job) -> None:
+        await asyncio.sleep(30)
+
+    job_id = await put(engine, tenant, "hang", max_attempts=1)
+    worker = Worker(engine, worker_id="w", handlers={"hang": hang}, max_runtime_seconds=0.2)
+    assert await asyncio.wait_for(worker.run_once(), 3) == 1
+    r = await row(engine, job_id)
+    assert r["status"] == "dead" and r["last_error"].startswith("TimeoutError")
+
+
 async def test_unknown_kind_fails_the_job(engine: AsyncEngine, tenant: UUID) -> None:
     job_id = await put(engine, tenant, "nope", max_attempts=1)
     await Worker(engine, worker_id="w").run_once()
@@ -377,6 +390,72 @@ async def test_idle_worker_reaps_on_its_poll_tick(engine: AsyncEngine, tenant: U
     finally:
         stop.set()
         await asyncio.wait_for(task, 2)
+
+
+async def test_a_slow_job_does_not_hold_back_the_free_slots(
+    engine: AsyncEngine, tenant: UUID
+) -> None:
+    release = asyncio.Event()
+
+    async def slow(job: Job) -> None:
+        await release.wait()
+
+    worker = Worker(
+        engine,
+        worker_id="w",
+        handlers={"slow": slow, "noop": HANDLERS["noop"]},
+        concurrency=2,
+        poll_seconds=0.1,
+        listen=False,
+    )
+    task, stop = await run_in_background(worker)
+    try:
+        slow_id = await put(engine, tenant, "slow")
+        await wait_for_row(engine, slow_id, lambda r: r["status"] == "running", 2)
+        quick_id = await put(engine, tenant)
+        r = await wait_for_row(engine, quick_id, lambda r: r["status"] == "succeeded", 2)
+        assert r["status"] == "succeeded"
+        assert (await row(engine, slow_id))["status"] == "running"
+    finally:
+        release.set()
+        stop.set()
+        await asyncio.wait_for(task, 5)
+    assert (await row(engine, slow_id))["status"] == "succeeded"  # stop drains in-flight jobs
+
+
+async def test_a_saturated_worker_still_reaps(engine: AsyncEngine, tenant: UUID) -> None:
+    release = asyncio.Event()
+
+    async def slow(job: Job) -> None:
+        await release.wait()
+
+    gone = await put(
+        engine,
+        tenant,
+        status="running",
+        attempts=1,
+        locked_by="gone",
+        locked_until=datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    worker = Worker(
+        engine,
+        worker_id="w",
+        handlers={"slow": slow},
+        concurrency=1,
+        poll_seconds=0.2,
+        listen=False,
+    )
+    task, stop = await run_in_background(worker)
+    try:
+        busy = await put(engine, tenant, "slow")
+        await wait_for_row(engine, busy, lambda r: r["status"] == "running", 2)
+        r = await wait_for_row(engine, gone, lambda r: r["last_error"] == "lease expired", 2)
+        assert r["last_error"] == "lease expired"
+        assert (await row(engine, busy))["status"] == "running"
+    finally:
+        release.set()
+        stop.set()
+        await asyncio.wait_for(task, 5)
 
 
 async def test_two_workers_never_process_a_job_twice(engine: AsyncEngine, tenant: UUID) -> None:

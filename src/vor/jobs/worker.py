@@ -32,6 +32,7 @@ class Worker:
         concurrency: int = 1,
         lease_seconds: float = 30,
         poll_seconds: float = 5.0,
+        max_runtime_seconds: float = 3600,
         listen: bool = True,
     ) -> None:
         self.engine = engine
@@ -41,21 +42,39 @@ class Worker:
         self.concurrency = concurrency
         self.lease_seconds = lease_seconds
         self.poll_seconds = poll_seconds
+        # ponytail: one global ceiling, not a registry setting; per-kind when a handler needs it
+        self.max_runtime_seconds = max_runtime_seconds
         self.listen = listen
+        self._running: set[asyncio.Task[None]] = set()
 
-    async def run_once(self) -> int:
+    async def _fill(self) -> list["asyncio.Task[None]"]:
+        """Claim as many jobs as there are free slots and start them without waiting."""
+        free = self.concurrency - len(self._running)
+        if free <= 0:
+            return []
         jobs = await claim(
             self.engine,
             worker_id=self.worker_id,
             queues=self.queues,
-            limit=self.concurrency,
+            limit=free,
             lease_seconds=self.lease_seconds,
         )
-        outcomes = await asyncio.gather(*(self._run_job(j) for j in jobs), return_exceptions=True)
-        for outcome in outcomes:
-            if isinstance(outcome, Exception):
-                log.error("job task crashed", exc_info=outcome)
-        return len(jobs)
+        tasks = [asyncio.create_task(self._run_job(j)) for j in jobs]
+        for task in tasks:
+            self._running.add(task)
+            task.add_done_callback(self._finished)
+        return tasks
+
+    def _finished(self, task: "asyncio.Task[None]") -> None:
+        self._running.discard(task)
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            log.error("job task crashed", exc_info=exc)
+
+    async def run_once(self) -> int:
+        """Claim up to the free slots and wait for those jobs to finish."""
+        tasks = await self._fill()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return len(tasks)
 
     async def _run_job(self, job: Job) -> None:
         # Dispatch by dict lookup only: never import a handler by string.
@@ -71,12 +90,14 @@ class Worker:
         error: str | None = None
         result: Mapping[str, Any] | None = None
         try:
-            result = await work
+            result = await asyncio.wait_for(work, self.max_runtime_seconds)
             json.dumps(result)  # a result that cannot be stored is a failure of the job
         except asyncio.CancelledError:
             if lost.is_set():
                 return  # lease lost: someone else owns the job, touch nothing
             raise  # stop path: the job stays running and the reaper recovers it after the lease
+        except TimeoutError:
+            error = f"TimeoutError: exceeded {self.max_runtime_seconds:g}s max runtime"
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
         finally:
@@ -125,20 +146,24 @@ class Worker:
         await conn.add_listener("vor_jobs", lambda *_: wake.set())
         return conn
 
-    async def _idle(self, stop: asyncio.Event, wake: asyncio.Event) -> bool:
-        """Wait for a wake-up, stop, or the poll timeout. True when the poll timeout fired."""
+    async def _idle(self, stop: asyncio.Event, wake: asyncio.Event) -> None:
+        """Wait for a wake-up, stop, a job finishing (frees a slot) or the poll timeout."""
         waiting = [asyncio.create_task(wake.wait()), asyncio.create_task(stop.wait())]
-        done, pending = await asyncio.wait(
-            waiting, timeout=self.poll_seconds, return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
-        return not done
+        try:
+            await asyncio.wait(
+                [*waiting, *self._running],
+                timeout=self.poll_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for task in waiting:
+                task.cancel()
 
     async def run(self, stop: asyncio.Event) -> None:
         wake = asyncio.Event()
         conn: Any = None
         next_listen = 0.0
+        next_reap = 0.0
         loop = asyncio.get_running_loop()
         try:
             while not stop.is_set():
@@ -150,19 +175,25 @@ class Worker:
                 ):
                     next_listen = loop.time() + self.poll_seconds
                     conn = await self._listen(wake)
-                wake.clear()  # before claiming, so a NOTIFY during run_once is not lost
+                # On a clock, not on idleness: a saturated worker must still recover crashed jobs.
+                # Every worker reaps; SKIP LOCKED makes it safe.
+                if loop.time() >= next_reap:
+                    next_reap = loop.time() + min(self.poll_seconds, self.lease_seconds / 2)
+                    try:
+                        await reap(self.engine)
+                    except Exception:
+                        log.exception("reaper tick failed")
+                wake.clear()  # before claiming, so a NOTIFY during _fill is not lost
                 try:
-                    if await self.run_once():
+                    if await self._fill():
                         continue
                 except Exception:
                     log.exception("worker iteration failed")
-                if await self._idle(stop, wake):
-                    try:
-                        await reap(
-                            self.engine
-                        )  # every idle worker reaps; SKIP LOCKED makes it safe
-                    except Exception:
-                        log.exception("reaper tick failed")
+                await self._idle(stop, wake)
+            # Stop: let in-flight jobs finish; the reaper recovers them if the process dies first.
+            await asyncio.gather(*self._running, return_exceptions=True)
         finally:
+            for task in self._running:  # only non-empty when run() itself was cancelled
+                task.cancel()
             if conn is not None and not conn.is_closed():
                 await conn.close()
