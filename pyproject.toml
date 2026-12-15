@@ -5,7 +5,7 @@ description = "Modular, self-hosted retrieval platform: search and browse over y
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.115",
-    "pydantic-settings>=2.6",
+    "pydantic-settings>=2.16.4",
     "uvicorn>=0.30",
     "sqlalchemy[asyncio]>=2.0.36",
     "asyncpg>=0.30",
