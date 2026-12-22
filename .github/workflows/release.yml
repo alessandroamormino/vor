@@ -24,7 +24,7 @@ jobs:
       minor: ${{ steps.rp.outputs.minor }}
     steps:
       - id: rp
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           # The owner's fine-grained PAT (D-2): PRs created with GITHUB_TOKEN never trigger CI.
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
